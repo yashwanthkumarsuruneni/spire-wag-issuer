@@ -42,7 +42,7 @@ var registrations = map[string]wipRegistration{
 // AS-side policy: (WIP issuer | agent) -> resource -> scopes it may receive.
 // Resources are the MCP servers' identifiers (RFC 8707 resource indicators).
 var policy = map[string]map[string][]string{
-	"https://agents.acme.example|agent-7f3a9c": {
+	"https://agents.acme.example|spiffe://acme.example/agent/7f3a9c": {
 		"https://mcp-tickets.internal": {"tools:read", "tools:call"},
 		"https://mcp-billing.internal": {"tools:read"}, // read-only on billing
 	},

@@ -24,7 +24,7 @@ SPIRE answers that question by attesting the workload, and the WIP turns the att
 │                           spiffe://acme.example/agent/7f3a9c          │
 │                               │ ① mTLS POST /wag                      │
 │  WIP (main.go) ◀──────────────┘                                       │
-│    peer SPIFFE ID → agent sub → audience allowlist → signs WAG ②      │
+│    peer SPIFFE ID → agent check → audience allowlist → signs WAG ②    │
 └───────┬───────────────────────────────────────────────────────────────┘
         │ /.well-known/jwks.json
         ▼
@@ -36,12 +36,17 @@ The authorization server never sees SPIFFE. It trusts only the WIP's `iss` and k
 
 ## Findings against `-02`
 
-1. **A SPIFFE ID meets Section 4's `sub` requirements only if it isn't based on where the workload runs.** Section 4
-   requires the Agent Identifier to be *opaque and immutable* and never *reassigned to a different Agent*.
-   IDs like `spiffe://td/ns/<namespace>/sa/<service-account>` change when a namespace is renamed, and can pass
-   to a different workload when a namespace is re-created. This WIP only accepts per-agent IDs assigned at
-   creation (`spiffe://td/agent/<id>`), with placement kept in the SPIRE registration entry's selectors.
-   See `agentIDFor` in [`main.go`](main.go).
+1. **SPIFFE IDs cover only half of Section 4's `sub` requirements.** Section 4 requires the Agent Identifier
+   to be unique within its WIP, *opaque and immutable*, and never *reassigned to a different Agent*.
+   - **Unique across issuers:** SPIFFE IDs handle this by design. The trust domain is part of the ID, so with
+     one trust domain per issuer, two platforms can't issue the same `sub`.
+   - **Immutable and never reassigned:** SPIFFE doesn't guarantee this. IDs like
+     `spiffe://td/ns/<namespace>/sa/<service-account>` change when a namespace is renamed, and can pass to a
+     different workload when a namespace is re-created.
+
+   This WIP uses the **full SPIFFE ID as `sub`**, so the trust-domain namespacing carries through, and only
+   accepts per-agent IDs assigned at creation (`spiffe://td/agent/<id>`), with placement kept in the SPIRE
+   registration entry's selectors. See `agentIDFor` in [`main.go`](main.go).
 2. **SPIRE can't issue WAGs directly.** SPIRE v1.16.0 signs JWT-SVIDs with a fixed `typ: JWT` and WIT-SVIDs
    with a fixed `typ: wit+jwt`
    ([source](https://github.com/spiffe/spire/blob/v1.16.0/pkg/server/ca/ca.go#L466)).
@@ -64,20 +69,21 @@ workloads.
 | # | Check | What it shows |
 |---|---|---|
 | 1 | An agent gets a WAG | mTLS with an X.509-SVID → signed WAG, `typ: oauth-wag+jwt` |
-| 2 | The authorization server issues an access token for the tickets MCP server | Section 6.1 checks pass; JWT access token, `aud` = that MCP server, no refresh token |
-| 3 | The access token doesn't outlive the WAG | Section 5 lifetime rule |
-| 4 | A replayed WAG is rejected | `jti` replay detection |
-| 5 | `tools:call` on billing is refused | Authorization-server policy is per agent *and* per resource; the WAG's `scope` is only a request |
-| 6 | An unknown resource is refused | `invalid_target` |
-| 7 | The WIP refuses an unlisted audience | The WIP only issues WAGs for authorization servers it's registered with |
-| 8 | A raw JWT-SVID is rejected by the authorization server | `typ` separation (finding 2) |
-| 9 | An MCP server answers a request with no token with 401 + `resource_metadata` | RFC 9728 discovery |
-| 10–11 | The tickets MCP server accepts the tickets token | `tools/list`, `tools/call` |
-| 12 | **The billing MCP server rejects the tickets token** | `aud` keeps MCP servers apart |
-| 13–14 | A read-only billing token works for `tools/list` | Per-resource scopes |
-| 15 | …and is refused for `tools/call` | `insufficient_scope` |
-| 16 | A WAG used directly as a bearer token at an MCP server is rejected | `typ` again: `oauth-wag+jwt` ≠ `at+jwt` |
-| 17 | A non-agent workload (`spiffe://acme.example/ns/team-a/sa/billing`) is refused a WAG | `agentIDFor` policy (finding 1) |
+| 2 | The WAG's `sub` is the agent's full SPIFFE ID | Trust-domain namespacing carries through (finding 1) |
+| 3 | The authorization server issues an access token for the tickets MCP server | Section 6.1 checks pass; JWT access token, `aud` = that MCP server, no refresh token |
+| 4 | The access token doesn't outlive the WAG | Section 5 lifetime rule |
+| 5 | A replayed WAG is rejected | `jti` replay detection |
+| 6 | `tools:call` on billing is refused | Authorization-server policy is per agent *and* per resource; the WAG's `scope` is only a request |
+| 7 | An unknown resource is refused | `invalid_target` |
+| 8 | The WIP refuses an unlisted audience | The WIP only issues WAGs for authorization servers it's registered with |
+| 9 | A raw JWT-SVID is rejected by the authorization server | `typ` separation (finding 2) |
+| 10 | An MCP server answers a request with no token with 401 + `resource_metadata` | RFC 9728 discovery |
+| 11–12 | The tickets MCP server accepts the tickets token | `tools/list`, `tools/call` |
+| 13 | **The billing MCP server rejects the tickets token** | `aud` keeps MCP servers apart |
+| 14–15 | The authorization server issues a read-only billing token, which works for `tools/list` | Per-resource scopes |
+| 16 | …and is refused for `tools/call` | `insufficient_scope` |
+| 17 | A WAG used directly as a bearer token at an MCP server is rejected | `typ` again: `oauth-wag+jwt` ≠ `at+jwt` |
+| 18 | A non-agent workload (`spiffe://acme.example/ns/team-a/sa/billing`) is refused a WAG | `agentIDFor` policy (finding 1) |
 
 The mock authorization server and the WIP were written by the same person. Passing shows the
 design is consistent with one reading of `-02`, not that it works with independent implementations.
@@ -91,7 +97,7 @@ Needs Go 1.26+ and Docker (or OrbStack, Colima and similar). Tested on arm64 (Ap
 docker run --rm -v "$PWD":/work:ro debian:bookworm-slim /work/e2e/run.sh
 ```
 
-Expected: 17 `[PASS]` lines and exit code 0. SPIRE logs a few `No identity issued` errors while its
+Expected: 18 `[PASS]` lines and exit code 0. SPIRE logs a few `No identity issued` errors while its
 registration entries sync. These are expected.
 
 ## Layout

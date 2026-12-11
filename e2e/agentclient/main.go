@@ -74,12 +74,14 @@ func main() {
 	code, wag := getWAG(asIssuer, "tools:read tools:call")
 	expect("agent gets a WAG", code == 200, code, wag)
 	printJWT("WAG", wag)
+	sub := jwtClaims(wag).Sub
+	expect("WAG sub is the agent's full SPIFFE ID (trust domain kept)", sub == svid.ID.String(), code, "sub="+sub)
 
 	code, body := exchange(wag, tickets)
 	ticketsTok := field(body, "access_token")
 	expect("AS issues an access token for the tickets MCP server", code == 200 && ticketsTok != "" && !strings.Contains(body, "refresh_token"), code, body)
 	printJWT("access token", ticketsTok)
-	wagExp, atExp := jwtExp(wag), jwtExp(ticketsTok)
+	wagExp, atExp := jwtClaims(wag).Exp, jwtClaims(ticketsTok).Exp
 	expect("access token does not outlive the WAG", atExp > 0 && atExp <= wagExp, code,
 		fmt.Sprintf("WAG exp=%d, access token exp=%d", wagExp, atExp))
 
@@ -191,18 +193,21 @@ func printJWT(label, tok string) {
 	fmt.Printf("  %s header: %s\n  %s claims: %s\n", label, h, label, c)
 }
 
-// jwtExp reads the exp claim without verifying (display and test checks only).
-func jwtExp(tok string) int64 {
+type basicClaims struct {
+	Sub string `json:"sub"`
+	Exp int64  `json:"exp"`
+}
+
+// jwtClaims reads sub and exp without verifying (display and test checks only).
+func jwtClaims(tok string) basicClaims {
+	var claims basicClaims
 	parts := strings.Split(tok, ".")
 	if len(parts) != 3 {
-		return 0
+		return claims
 	}
 	c, _ := base64.RawURLEncoding.DecodeString(parts[1])
-	var claims struct {
-		Exp int64 `json:"exp"`
-	}
 	json.Unmarshal(c, &claims)
-	return claims.Exp
+	return claims
 }
 
 func expect(name string, ok bool, code int, body string) {

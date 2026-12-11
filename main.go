@@ -63,7 +63,10 @@ func agentIDFor(id spiffeid.ID) (sub string, ok bool) {
 	if rest == "" || strings.Contains(rest, "/") { // require exactly one segment: reject "/agent/" and "/agent/x/y"
 		return "", false // ambiguous IDs could let two workloads map to look-alike subs
 	}
-	return "agent-" + rest, true // stable, opaque sub; leaks no namespace/SA names to the AS
+	// Use the full SPIFFE ID as sub. The trust domain namespaces it, so it stays
+	// unique even across WIPs (given one trust domain per issuer), and the
+	// /agent/<id> shape keeps it immutable and never reassigned (Section 4).
+	return id.String(), true
 }
 
 func main() {
@@ -118,7 +121,7 @@ func main() {
 			Expiry:   jwt.NewNumericDate(now.Add(wagTTL)),
 			ID:       randHex(16), // jti, so the AS can detect replay
 		}
-		extra := map[string]any{"spiffe_id": peerID.String()} // audit breadcrumb, not used for authz
+		extra := map[string]any{}
 		if s := r.FormValue("scope"); s != "" {
 			extra["scope"] = s // a request only; the AS decides what to grant
 		}
